@@ -24,14 +24,14 @@ module Google
       # @return [Numeric] Timeout threshold for retryable lookup errors.
       MAX_LOOKUP_RETRY_TIMEOUT_SECONDS = 60
 
-      # Default retryable errors for network failures
+      # @return [Array<Class, Integer>] Default retryable errors for network failures.
+      # We rely on `Google::Auth::RetryPolicy`'s ability to handle mixed arrays of exceptions and status codes.
       RETRYABLE_EXCEPTIONS = [
         SocketError,
         Errno::ECONNRESET,
         Timeout::Error,
         500, 502, 503, 504
       ].freeze
-
 
       # Initialize the RAB provider.
       # @param fetch_block [Proc] Execution block that fetches the allowed locations encoded string.
@@ -54,26 +54,27 @@ module Google
       # (due to empty cache without a fast-enough fetch, expired cache, or active cooldown).
       # @return [String, nil] The encoded locations, or nil.
       def allowed_locations
-        now = monotonic_now
+        now = read_monotonic_now
 
-        # Atomic state read (snapshot) for evaluation without locks
         cached = @cached_value
         expire = @expire_time
 
+        # Soft refresh trigger
         if cached && expire && now < expire
           if now > (expire - TTL_GRACE_PERIOD_SECONDS)
-            trigger_background_fetch if can_fetch?(now)
+            @mutex.synchronize do
+              trigger_background_fetch_locked if can_fetch_locked?(now)
+            end
           end
           return cached
         end
 
+        # Check whether we're in cooldown (fetching blocked)
         cooldown_expire = @cooldown_expire_time
         return nil if cooldown_expire && now < cooldown_expire
 
         @mutex.synchronize do
-          if can_fetch_locked?(now)
-            trigger_background_fetch_locked
-          end
+          trigger_background_fetch_locked if can_fetch_locked?(now)
         end
 
         # Wait up to 100ms for the fetch to complete
@@ -81,8 +82,9 @@ module Google
 
         cached_after = @cached_value
         expire_after = @expire_time
-        now_after = monotonic_now
+        now_after = read_monotonic_now
 
+        # Check if the fetch completed and the cache is still valid
         if cached_after && expire_after && now_after < expire_after
           return cached_after
         end
@@ -91,6 +93,8 @@ module Google
       end
 
       # Invalidate the cache explicitly, ignoring current expiry and triggering a new lookup.
+      # Safe to call concurrently. Resets cooldowns and existing cached values.
+      # @return [void]
       def invalidate_cache!
         @mutex.synchronize do
           @logger&.debug { "RABProvider: Cache invalidation triggered." }
@@ -100,30 +104,27 @@ module Google
           @current_cooldown = INITIAL_LOOKUP_COOLDOWN_SECONDS
         end
 
-        now = monotonic_now
-        trigger_background_fetch if can_fetch?(now)
+        now = read_monotonic_now
+        @mutex.synchronize do
+          trigger_background_fetch_locked if can_fetch_locked?(now)
+        end
       end
 
       private
 
-      def can_fetch? now
-        @mutex.synchronize do
-          can_fetch_locked? now
-        end
-      end
-
+      # Checks if a background fetch can be triggered without acquiring a lock.
+      # The caller MUST hold @mutex.
+      # @param now [Float] Current monotonic time.
+      # @return [Boolean] true if a fetch can be started, false otherwise.
       def can_fetch_locked? now
         return false if @in_flight
         return false if @cooldown_expire_time && now < @cooldown_expire_time
         true
       end
 
-      def trigger_background_fetch
-        @mutex.synchronize do
-          trigger_background_fetch_locked if can_fetch_locked?(monotonic_now)
-        end
-      end
-
+      # Triggers the background fetch logic within a Concurrent future.
+      # The caller MUST hold @mutex.
+      # @return [void]
       def trigger_background_fetch_locked
         @in_flight = true
         @event.reset # Reset the event so threads wait on it
@@ -134,12 +135,18 @@ module Google
         end
       end
 
+      # Core looping logic for the background execution.
+      # Uses RetryPolicy to loop retries for retryable network errors, backs off,
+      # sets the global state variables inside @mutex upon completion, and
+      # calculates cooldowns for non-retryable errors. Signals waiters via @event upon completion.
+      # @return [void]
       def perform_fetch
         retry_policy = Google::Auth::RetryPolicy.new(
           timeout: MAX_LOOKUP_RETRY_TIMEOUT_SECONDS,
           retry_codes: RETRYABLE_EXCEPTIONS
         )
 
+        # Enter the retry loop
         loop do
           begin
             new_value = @fetch_block.call
@@ -154,7 +161,7 @@ module Google
 
             @mutex.synchronize do
               @cached_value = new_value
-              now = monotonic_now
+              now = read_monotonic_now
               @expire_time = now + HARD_EXPIRY_SECONDS
               @cooldown_expire_time = nil
               @current_cooldown = INITIAL_LOOKUP_COOLDOWN_SECONDS
@@ -179,6 +186,10 @@ module Google
         end
       end
 
+      # Computes and sets current state to cooldown mode after a non-retryable fetch error,
+      # implementing a capped exponential backoff logic for future lookups.
+      # @param message [String] The error message that caused the failure.
+      # @return [void]
       def handle_non_retryable_error message
         @mutex.synchronize do
           @logger&.debug do
@@ -187,7 +198,7 @@ module Google
           @cached_value = nil
           @expire_time = nil
 
-          now = monotonic_now
+          now = read_monotonic_now
           @cooldown_expire_time = now + @current_cooldown
 
           next_cooldown = @current_cooldown * 2
@@ -195,7 +206,10 @@ module Google
         end
       end
 
-      def monotonic_now
+      # Wrapper around the system monotonic clock.
+      # Used throughout the class to decouple from the global System clock for easier mock testing.
+      # @return [Float] The current monotonic time in seconds.
+      def read_monotonic_now
         Process.clock_gettime Process::CLOCK_MONOTONIC
       end
     end

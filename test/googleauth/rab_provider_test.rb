@@ -16,24 +16,32 @@ class RABProviderTest < Minitest::Test
     test_instance = self
     
     Google::Auth::RABProvider.class_eval do
-      alias_method :original_monotonic_now, :monotonic_now
-      define_method(:monotonic_now) { test_instance.instance_variable_get(:@mock_time) }
+      alias_method :original_read_monotonic_now, :read_monotonic_now
+      define_method(:read_monotonic_now) { test_instance.instance_variable_get(:@mock_time) }
     end
     
     Google::Auth::RetryPolicy.class_eval do
       alias_method :original_cur_time, :cur_time
       define_method(:cur_time) { test_instance.instance_variable_get(:@mock_time) }
+
+      alias_method :original_delay!, :delay!
+      define_method(:delay!) do
+        test_instance.advance_time(delay)
+      end
     end
 
     yield
   ensure
     Google::Auth::RABProvider.class_eval do
-      undef_method :monotonic_now
-      alias_method :monotonic_now, :original_monotonic_now
+      undef_method :read_monotonic_now
+      alias_method :read_monotonic_now, :original_read_monotonic_now
     end
     Google::Auth::RetryPolicy.class_eval do
       undef_method :cur_time
       alias_method :cur_time, :original_cur_time
+
+      undef_method :delay!
+      alias_method :delay!, :original_delay!
     end
   end
 
@@ -46,18 +54,18 @@ class RABProviderTest < Minitest::Test
       calls = 0
       fetch_block = proc do
         calls += 1
-        "0xA30"
+        "0xCACHED"
       end
       provider = Google::Auth::RABProvider.new(fetch_block, logger: @logger)
 
       assert_nil provider.instance_variable_get(:@cached_value)
       
       val = provider.allowed_locations
-      assert_equal "0xA30", val
+      assert_equal "0xCACHED", val
       assert_equal 1, calls
 
       val2 = provider.allowed_locations
-      assert_equal "0xA30", val2
+      assert_equal "0xCACHED", val2
       assert_equal 1, calls
     end
   end
@@ -68,7 +76,7 @@ class RABProviderTest < Minitest::Test
       fetch_block = proc do
         calls.increment
         sleep 0.05
-        "0xDEADBEEF"
+        "0xCACHED"
       end
       provider = Google::Auth::RABProvider.new(fetch_block, logger: @logger)
 
@@ -80,7 +88,7 @@ class RABProviderTest < Minitest::Test
 
       results = threads.map(&:value)
       assert_equal 20, results.compact.size
-      assert results.all? { |r| r == "0xDEADBEEF" }
+      assert results.all? { |r| r == "0xCACHED" }
       
       assert_equal 1, calls.value
     end
@@ -88,15 +96,19 @@ class RABProviderTest < Minitest::Test
 
   def test_hard_expiry
     with_mock_clock do
-      fetch_block = proc { "0xCACHE1" }
+      calls = 0
+      fetch_block = proc do
+        calls += 1
+        "0xCACHED_#{calls}"
+      end
       provider = Google::Auth::RABProvider.new(fetch_block, logger: @logger)
 
-      assert_equal "0xCACHE1", provider.allowed_locations
+      assert_equal "0xCACHED_1", provider.allowed_locations
 
-      advance_time((6 * 3600) + 60)
+      # Advance past the hard expiry threshold
+      advance_time(Google::Auth::RABProvider::HARD_EXPIRY_SECONDS + 60)
       
-      provider.instance_variable_set(:@fetch_block, proc { "0xCACHE2" })
-      assert_equal "0xCACHE2", provider.allowed_locations
+      assert_equal "0xCACHED_2", provider.allowed_locations
     end
   end
 
@@ -105,21 +117,45 @@ class RABProviderTest < Minitest::Test
       calls = 0
       fetch_block = proc do
         calls += 1
-        "0xNEW_VALUE_#{calls}"
+        "0xCACHED_#{calls}"
       end
       provider = Google::Auth::RABProvider.new(fetch_block, logger: @logger)
 
-      assert_equal "0xNEW_VALUE_1", provider.allowed_locations
+      assert_equal "0xCACHED_1", provider.allowed_locations
 
-      advance_time(5.5 * 3600)
+      # Advance into the soft expiry grace period
+      advance_time(Google::Auth::RABProvider::HARD_EXPIRY_SECONDS - (Google::Auth::RABProvider::TTL_GRACE_PERIOD_SECONDS / 2.0))
       
       val = provider.allowed_locations
-      assert_equal "0xNEW_VALUE_1", val
+      assert_equal "0xCACHED_1", val
 
       provider.instance_variable_get(:@event).wait(1)
 
       assert_equal 2, calls
-      assert_equal "0xNEW_VALUE_2", provider.instance_variable_get(:@cached_value)
+      assert_equal "0xCACHED_2", provider.instance_variable_get(:@cached_value)
+    end
+  end
+
+  def test_retryable_error_loop
+    with_mock_clock do
+      calls = 0
+      finish_fetch = Concurrent::Event.new
+      fetch_block = proc do
+        calls += 1
+        raise SocketError, "Connection reset" if calls < 3
+        finish_fetch.wait(5)
+        "0xCACHED_AFTER_RETRY"
+      end
+      provider = Google::Auth::RABProvider.new(fetch_block, logger: @logger)
+
+      assert_nil provider.allowed_locations # Wait fails (100ms over), returns nil
+
+      finish_fetch.set
+      provider.instance_variable_get(:@event).wait(1)
+
+      # It should have successfully cached after retries
+      assert_equal "0xCACHED_AFTER_RETRY", provider.allowed_locations
+      assert_equal 3, calls
     end
   end
 
@@ -128,7 +164,8 @@ class RABProviderTest < Minitest::Test
       calls = 0
       fetch_block = proc do
         calls += 1
-        raise StandardError, "HTTP 403 Forbidden"
+        raise StandardError, "HTTP 403 Forbidden" if calls < 2
+        "0xCACHED"
       end
       provider = Google::Auth::RABProvider.new(fetch_block, logger: @logger)
 
@@ -137,19 +174,15 @@ class RABProviderTest < Minitest::Test
 
       cooldown_expire = provider.instance_variable_get(:@cooldown_expire_time)
       refute_nil cooldown_expire
-      assert_equal @mock_time + 900, cooldown_expire
+      assert_equal @mock_time + Google::Auth::RABProvider::INITIAL_LOOKUP_COOLDOWN_SECONDS, cooldown_expire
 
       assert_nil provider.allowed_locations
       assert_equal 1, calls
 
-      advance_time(16 * 60)
+      # Advance past the initial 15-minute cooldown
+      advance_time(Google::Auth::RABProvider::INITIAL_LOOKUP_COOLDOWN_SECONDS + 60)
 
-      provider.instance_variable_set(:@fetch_block, proc {
-        calls += 1
-        "0xWORKED"
-      })
-      
-      assert_equal "0xWORKED", provider.allowed_locations
+      assert_equal "0xCACHED", provider.allowed_locations
       assert_equal 2, calls
       
       assert_nil provider.instance_variable_get(:@cooldown_expire_time)
@@ -163,7 +196,7 @@ class RABProviderTest < Minitest::Test
       fetch_block = proc do
         calls += 1
         finish_fetch.wait(5)
-        "0xSLOW"
+        "0xCACHED"
       end
       provider = Google::Auth::RABProvider.new(fetch_block, logger: @logger)
 
@@ -173,8 +206,28 @@ class RABProviderTest < Minitest::Test
       # Eventually finishes
       finish_fetch.set
       provider.instance_variable_get(:@event).wait(1)
-      assert_equal "0xSLOW", provider.instance_variable_get(:@cached_value)
+      assert_equal "0xCACHED", provider.instance_variable_get(:@cached_value)
       assert_equal 1, calls
+    end
+  end
+
+  def test_invalidate_cache!
+    with_mock_clock do
+      calls = 0
+      fetch_block = proc do
+        calls += 1
+        "0xCACHED_#{calls}"
+      end
+      provider = Google::Auth::RABProvider.new(fetch_block, logger: @logger)
+
+      assert_equal "0xCACHED_1", provider.allowed_locations
+      
+      provider.invalidate_cache!
+      
+      provider.instance_variable_get(:@event).wait(1)
+      
+      assert_equal "0xCACHED_2", provider.allowed_locations
+      assert_equal 2, calls
     end
   end
 end
