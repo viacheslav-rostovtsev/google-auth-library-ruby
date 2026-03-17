@@ -29,6 +29,7 @@ Gem::Specification.new do |gem|
   gem.add_dependency "multi_json", "~> 1.11"
   gem.add_dependency "os", ">= 0.9", "< 2.0"
   gem.add_dependency "signet", ">= 0.16", "< 2.a"
+  gem.add_dependency "concurrent-ruby", "~> 1.1"
 
   if gem.respond_to? :metadata
     gem.metadata["changelog_uri"] = "https://github.com/googleapis/google-auth-library-ruby/blob/main/CHANGELOG.md"
