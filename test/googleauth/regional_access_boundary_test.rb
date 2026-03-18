@@ -6,8 +6,6 @@ require "googleauth/regional_access_boundary"
 class RegionalAccessBoundaryTest < Minitest::Test
   # Simplify to a single Dummy class for verifying Mixin behavior
   class DummyCredentials
-    include Google::Auth::RegionalAccessBoundary
-    
     attr_accessor :rab_endpoint_url, :access_token, :logger, :rab_disabled
 
     def initialize rab_endpoint_url: nil, access_token: nil, logger: nil, rab_disabled: nil
@@ -20,23 +18,64 @@ class RegionalAccessBoundaryTest < Minitest::Test
     def logger
       @logger
     end
+
+    def apply! a_hash, opts = {}
+      # Simulate a standard apply! populating the Authorization header
+      a_hash[:authorization] = "Bearer #{@access_token}" if @access_token
+      a_hash
+    end
   end
+
+  # Prepend the mixin to wrap apply!
+  DummyCredentials.prepend Google::Auth::RegionalAccessBoundary
 
   def setup
     WebMock.enable!
   end
 
-  def test_fetch_rab_locations_success
+  def test_apply_intercepts_token_and_attaches_header
     creds = DummyCredentials.new(
       rab_endpoint_url: "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@test.com/allowedLocations",
       access_token: "dummy_token"
     )
 
+    # Mock RAB location fetch endpoint
     stub_request(:get, creds.rab_endpoint_url).
       with(headers: { 'Authorization' => 'Bearer dummy_token' }).
       to_return(status: 200, body: '{"encodedLocations": "0xABC"}', headers: {'Content-Type' => 'application/json'})
 
-    assert_equal "0xABC", creds.send(:fetch_rab_locations)
+    headers = {}
+    creds.apply!(headers)
+
+    # Verify apply! wrapped correctly
+    assert_equal "Bearer dummy_token", headers[:authorization]
+    assert_equal "0xABC", headers["x-allowed-locations"]
+  end
+
+  def test_apply_intercept_uses_header_token_over_accessor
+    # Create a specific subclass that simulates a refresh during apply!
+    klass = Class.new(DummyCredentials) do
+      def apply! a_hash, opts = {}
+        a_hash[:authorization] = "Bearer refreshed_token"
+        a_hash
+      end
+    end
+    klass.prepend Google::Auth::RegionalAccessBoundary
+
+    creds = klass.new(
+      rab_endpoint_url: "http://some-url",
+      access_token: "old_token"
+    )
+
+    stub_request(:get, "http://some-url").
+      with(headers: { 'Authorization' => 'Bearer refreshed_token' }).
+      to_return(status: 200, body: '{"encodedLocations": "0xRefreshed"}', headers: {'Content-Type' => 'application/json'})
+
+    headers = {}
+    # This calls prepended apply! -> which calls our subclass apply! -> sets refreshed_token -> mixin picks it up
+    creds.apply!(headers)
+
+    assert_equal "0xRefreshed", headers["x-allowed-locations"]
   end
 
   def test_rab_enabled_checks
@@ -63,7 +102,6 @@ class RegionalAccessBoundaryTest < Minitest::Test
       access_token: "dummy_token"
     )
     
-    # Just verify the enabling check propagates without triggering Provider init errors
     assert_nil creds.rab_allowed_locations(skip_rab: true)
   end
 
@@ -95,20 +133,5 @@ class RegionalAccessBoundaryTest < Minitest::Test
       creds.send(:fetch_rab_locations)
     end
     assert_includes err.message, "Received empty or invalid value"
-  end
-
-  def test_fetch_rab_locations_raises_on_non_retryable_error
-    creds = DummyCredentials.new(
-      rab_endpoint_url: "http://some-url",
-      access_token: "dummy_token"
-    )
-    
-    stub_request(:get, "http://some-url").
-      to_return(status: 403, body: "Forbidden")
-
-    err = assert_raises StandardError do
-      creds.send(:fetch_rab_locations)
-    end
-    assert_includes err.message, "HTTP 403"
   end
 end

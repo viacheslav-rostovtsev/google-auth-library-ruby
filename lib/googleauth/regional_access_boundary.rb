@@ -10,6 +10,34 @@ module Google
     # Credentials classes include this module to gain access to the `x-allowed-locations` header.
     # @private
     module RegionalAccessBoundary
+      # Applies the Regional Access Boundary location header if available.
+      # This method is intended to wrap the credential's existing apply! method via prepend.
+      # @param a_hash [Hash] The headers hash to modify
+      # @param opts [Hash] (optional) Options
+      def apply! a_hash, opts = {}
+        res = super(a_hash, opts)
+
+        if rab_enabled? opts
+          # Extract token populated by the underlying apply!
+          auth_header = a_hash[:authorization] || a_hash["Authorization"] || a_hash["authorization"]
+          if auth_header && auth_header.to_s.start_with?("Bearer ")
+            @__rab_fetch_token = auth_header.to_s.sub(/^Bearer /, "")
+          end
+
+          begin
+            locations = rab_allowed_locations(opts)
+            if locations
+              # Use string key for HTTP header consistency
+              a_hash["x-allowed-locations"] = locations
+            end
+          ensure
+            @__rab_fetch_token = nil
+          end
+        end
+
+        res
+      end
+
       # Returns the allowed locations hexadecimal string, or nil.
       # @param options [Hash] (optional) Options for the fetch operation
       # @return [String, nil]
@@ -46,11 +74,13 @@ module Google
         url = rab_endpoint_url
         return nil unless url
 
-        token = nil
-        if respond_to?(:client) && client.respond_to?(:access_token)
-          token = client.access_token
-        elsif respond_to?(:access_token)
-          token = access_token
+        token = instance_variable_defined?(:@__rab_fetch_token) ? @__rab_fetch_token : nil
+        token ||= begin
+          if respond_to?(:client) && client.respond_to?(:access_token)
+            client.access_token
+          elsif respond_to?(:access_token)
+            access_token
+          end
         end
 
         # We must have a valid token to fetch
