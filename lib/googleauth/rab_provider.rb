@@ -51,9 +51,9 @@ module Google
       end
 
       # Returns the allowed locations hexadecimal string, or nil if none is available
-      # (due to empty cache without a fast-enough fetch, expired cache, or active cooldown).
+      # @param options [Hash] (optional) Options for the fetch operation
       # @return [String, nil] The encoded locations, or nil.
-      def allowed_locations
+      def allowed_locations options = {}
         now = read_monotonic_now
 
         cached = @cached_value
@@ -63,7 +63,7 @@ module Google
         if cached && expire && now < expire
           if now > (expire - TTL_GRACE_PERIOD_SECONDS)
             @mutex.synchronize do
-              trigger_background_fetch_locked if can_fetch_locked?(now)
+              trigger_background_fetch_locked(options) if can_fetch_locked?(now)
             end
           end
           return cached
@@ -74,7 +74,7 @@ module Google
         return nil if cooldown_expire && now < cooldown_expire
 
         @mutex.synchronize do
-          trigger_background_fetch_locked if can_fetch_locked?(now)
+          trigger_background_fetch_locked(options) if can_fetch_locked?(now)
         end
 
         # Wait up to 100ms for the fetch to complete
@@ -124,14 +124,15 @@ module Google
 
       # Triggers the background fetch logic within a Concurrent future.
       # The caller MUST hold @mutex.
+      # @param options [Hash] (optional) Options for the fetch operation
       # @return [void]
-      def trigger_background_fetch_locked
+      def trigger_background_fetch_locked options = {}
         @in_flight = true
         @event.reset # Reset the event so threads wait on it
         @logger&.debug { "RABProvider: Background fetch triggered." }
 
         Concurrent::Promises.future do
-          perform_fetch
+          perform_fetch(options)
         end
       end
 
@@ -139,8 +140,9 @@ module Google
       # Uses RetryPolicy to loop retries for retryable network errors, backs off,
       # sets the global state variables inside @mutex upon completion, and
       # calculates cooldowns for non-retryable errors. Signals waiters via @event upon completion.
+      # @param options [Hash] (optional) Options for the fetch operation
       # @return [void]
-      def perform_fetch
+      def perform_fetch options = {}
         retry_policy = Google::Auth::RetryPolicy.new(
           initial_delay: 1,
           multiplier: 2,
@@ -153,7 +155,7 @@ module Google
         # Enter the retry loop
         loop do
           begin
-            new_value = @fetch_block.call
+            new_value = @fetch_block.call(options)
 
             # Check validity. "If the JSON parser returns an error, missing encodedLocations, missing Locations... trigger the cooldown."
             # In Phase 2, the fetch_block handles JSON parsing and returning the encodedLocations string.

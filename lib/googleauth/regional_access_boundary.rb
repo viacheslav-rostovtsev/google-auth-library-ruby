@@ -18,20 +18,16 @@ module Google
         res = super(a_hash, opts)
 
         if rab_enabled? opts
-          # Extract token populated by the underlying apply!
-          auth_header = a_hash[:authorization] || a_hash["Authorization"] || a_hash["authorization"]
-          if auth_header && auth_header.to_s.start_with?("Bearer ")
-            @__rab_fetch_token = auth_header.to_s.sub(/^Bearer /, "")
+          # Extract auth header populated by the underlying apply!
+          call_headers = {}
+          [:authorization, "Authorization", "authorization"].each do |k|
+            call_headers[k] = a_hash[k] if a_hash.key?(k)
           end
 
-          begin
-            locations = rab_allowed_locations(opts)
-            if locations
-              # Use string key for HTTP header consistency
-              a_hash["x-allowed-locations"] = locations
-            end
-          ensure
-            @__rab_fetch_token = nil
+          locations = rab_allowed_locations(opts.merge(call_headers: call_headers))
+          if locations
+            # Use string key for HTTP header consistency
+            a_hash["x-allowed-locations"] = locations
           end
         end
 
@@ -43,7 +39,7 @@ module Google
       # @return [String, nil]
       def rab_allowed_locations options = {}
         return nil unless rab_enabled? options
-        rab_provider&.allowed_locations
+        rab_provider&.allowed_locations(options)
       end
 
       # Invalidate the cache and trigger a background refresh.
@@ -65,26 +61,29 @@ module Google
       # The RAB Provider instance for these credentials.
       # @return [Google::Auth::RABProvider]
       def rab_provider
-        @rab_provider ||= Google::Auth::RABProvider.new(-> { fetch_rab_locations }, logger: logger)
+        @rab_provider ||= Google::Auth::RABProvider.new(->(opts = {}) { fetch_rab_locations(opts) }, logger: logger)
       end
 
+      # @param options [Hash] (optional) Options containing call_headers for authorization
       # @return [String, nil]
       # @raise [StandardError]
-      def fetch_rab_locations
+      def fetch_rab_locations options = {}
         url = rab_endpoint_url
         return nil unless url
 
-        token = instance_variable_defined?(:@__rab_fetch_token) ? @__rab_fetch_token : nil
-        token ||= begin
-          if respond_to?(:client) && client.respond_to?(:access_token)
-            client.access_token
-          elsif respond_to?(:access_token)
-            access_token
-          end
-        end
+        call_headers = options[:call_headers] || {}
 
-        # We must have a valid token to fetch
-        raise StandardError, "Missing access token for RAB lookup" unless token
+        has_auth = call_headers.key?(:authorization) || call_headers.key?("Authorization") || call_headers.key?("authorization")
+        unless has_auth
+          token = nil
+          if respond_to?(:client) && client.respond_to?(:access_token)
+            token = client.access_token
+          elsif respond_to?(:access_token)
+            token = access_token
+          end
+          raise StandardError, "Missing access token for RAB lookup" unless token
+          call_headers = { authorization: "Bearer #{token}" }
+        end
 
         connection = Faraday.new(url: url) do |c|
           c.options.timeout = 10
@@ -95,7 +94,7 @@ module Google
         logger&.debug { "RABProvider: Fetching locations from #{url}" }
 
         response = connection.get do |req|
-          req.headers["Authorization"] = "Bearer #{token}"
+          call_headers.each { |k, v| req.headers[k.to_s] = v }
         end
 
         logger&.debug { "RABProvider: Received HTTP #{response.status} from IAM endpoint" }
