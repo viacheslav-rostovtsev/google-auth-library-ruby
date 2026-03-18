@@ -11,9 +11,10 @@ module Google
     # @private
     module RegionalAccessBoundary
       # Returns the allowed locations hexadecimal string, or nil.
+      # @param options [Hash] (optional) Options for the fetch operation
       # @return [String, nil]
-      def rab_allowed_locations
-        return nil unless rab_enabled?
+      def rab_allowed_locations options = {}
+        return nil unless rab_enabled? options
         rab_provider&.allowed_locations
       end
 
@@ -25,8 +26,11 @@ module Google
 
       private
 
+      # @param options [Hash] (optional) Options for the fetch operation
       # @return [Boolean] Check if RAB should be enabled based on credentials state.
-      def rab_enabled?
+      def rab_enabled? options = {}
+        return false if instance_variable_defined?(:@rab_disabled) && @rab_disabled
+        return false if options[:skip_rab]
         !!rab_endpoint_url
       end
 
@@ -84,62 +88,6 @@ module Google
       rescue Faraday::Error => e
         # Raise it passing status up to RABProvider if any
         raise e
-      end
-
-      # Extracts the RAB endpoint URL based on credential type and properties.
-      # @return [String, nil]
-      def rab_endpoint_url
-        ancestors = self.class.ancestors.map(&:name)
-
-        if ancestors.include?("Google::Auth::ServiceAccountCredentials") || ancestors.include?("Google::Auth::ServiceAccountJwtHeaderCredentials")
-          email = respond_to?(:issuer) && issuer ? issuer : nil
-          if email.nil? && respond_to?(:client) && client.respond_to?(:issuer)
-            email = client.issuer
-          end
-          return "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/#{email}/allowedLocations" if email
-        elsif ancestors.include?("Google::Auth::ImpersonatedServiceAccountCredentials")
-          if respond_to?(:target_principal) && target_principal
-            return "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/#{target_principal}/allowedLocations"
-          end
-        elsif ancestors.include?("Google::Auth::GCECredentials")
-          email = gce_service_account_email
-          return "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/#{email}/allowedLocations" if email
-        elsif ancestors.include?("Google::Auth::ExternalAccount::BaseCredentials")
-          aud = respond_to?(:audience) && audience ? audience.to_s : nil
-          if aud
-            if aud =~ %r{//iam\.googleapis\.com/projects/([^/]+)/locations/global/workloadIdentityPools/([^/]+)/providers/([^/]+)}
-              project_id = Regexp.last_match(1)
-              pool_id = Regexp.last_match(2)
-              return "https://iamcredentials.googleapis.com/v1/projects/#{project_id}/locations/global/workloadIdentityPools/#{pool_id}/allowedLocations"
-            elsif aud =~ %r{//iam\.googleapis\.com/locations/global/workforcePools/([^/]+)/providers/([^/]+)}
-              pool_id = Regexp.last_match(1)
-              return "https://iamcredentials.googleapis.com/v1/locations/global/workforcePools/#{pool_id}/allowedLocations"
-            end
-          end
-        end
-        nil
-      end
-
-      # @return [String, nil]
-      def gce_service_account_email
-        @gce_service_account_email ||= begin
-          url = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/email"
-          connection = Faraday.new(url: url) do |c|
-            c.options.timeout = 2
-            c.options.open_timeout = 1
-            c.adapter Faraday.default_adapter
-          end
-          response = connection.get do |req|
-            req.headers["Metadata-Flavor"] = "Google"
-          end
-          if response.success?
-            response.body.strip
-          else
-            nil
-          end
-        rescue StandardError
-          nil
-        end
       end
     end
   end
