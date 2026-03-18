@@ -142,6 +142,10 @@ module Google
       # @return [void]
       def perform_fetch
         retry_policy = Google::Auth::RetryPolicy.new(
+          initial_delay: 1,
+          multiplier: 2,
+          max_delay: 16,
+          jitter: 1.0,
           timeout: MAX_LOOKUP_RETRY_TIMEOUT_SECONDS,
           retry_codes: RETRYABLE_EXCEPTIONS
         )
