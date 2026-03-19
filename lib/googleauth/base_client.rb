@@ -83,6 +83,18 @@ module Google
         raise NoMethodError, "principal not implemented"
       end
 
+      # Whether Regional Access Boundary is explicitly disabled for this client.
+      # @return [Boolean]
+      def rab_disabled
+        false
+      end
+
+      # The Regional Access Boundary endpoint URL, or nil if unsupported.
+      # @return [String, nil]
+      def rab_endpoint_url
+        nil
+      end
+
       private
 
       def token_type

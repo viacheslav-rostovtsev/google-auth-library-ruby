@@ -12,33 +12,26 @@ module Google
     module RegionalAccessBoundary
       # Applies the Regional Access Boundary location header if available.
       # This method is intended to wrap the credential's existing apply! method via prepend.
-      # @param a_hash [Hash] The headers hash to modify
-      # @param opts [Hash] (optional) Options
+      # @param a_hash [Hash] The headers hash to modify.
+      # @param opts [Hash]  Optional. Options for the apply operation.
+      # @return [Hash] The modified headers hash.
       def apply! a_hash, opts = {}
-        res = super(a_hash, opts)
+        super(a_hash, opts)
 
-        if rab_enabled? opts
-          # Extract auth header populated by the underlying apply!
-          call_headers = {}
-          [:authorization, "Authorization", "authorization"].each do |k|
-            call_headers[k] = a_hash[k] if a_hash.key?(k)
-          end
-
-          locations = rab_allowed_locations(opts.merge(call_headers: call_headers))
-          if locations
-            # Use string key for HTTP header consistency
-            a_hash["x-allowed-locations"] = locations
-          end
+        locations = rab_allowed_locations(opts.merge(call_headers: a_hash))
+        if locations
+          # Use string key for HTTP header consistency
+          a_hash["x-allowed-locations"] = locations
         end
 
-        res
+        a_hash
       end
 
       # Returns the allowed locations hexadecimal string, or nil.
-      # @param options [Hash] (optional) Options for the fetch operation
+      # @param options [Hash] (optional) Options for the fetch operation.
       # @return [String, nil]
       def rab_allowed_locations options = {}
-        return nil unless rab_enabled? options
+        return nil unless should_fetch_rab? options
         rab_provider&.allowed_locations(options)
       end
 
@@ -50,11 +43,11 @@ module Google
 
       private
 
-      # @param options [Hash] (optional) Options for the fetch operation
-      # @return [Boolean] Check if RAB should be enabled based on credentials state.
-      def rab_enabled? options = {}
-        return false if instance_variable_defined?(:@rab_disabled) && @rab_disabled
+      # @param options [Hash] Optional. Options for the fetch operation.
+      # @return [Boolean] Whether RAB fetch should happen.
+      def should_fetch_rab? options = {}
         return false if options[:skip_rab]
+        return false if respond_to?(:rab_disabled) && rab_disabled
         !!rab_endpoint_url
       end
 
@@ -115,8 +108,7 @@ module Google
       rescue JSON::ParserError => e
         raise StandardError, "JSON parsing failed: #{e.message}"
       rescue Faraday::Error => e
-        # Raise it passing status up to RABProvider if any
-        raise e
+        raise
       end
     end
   end

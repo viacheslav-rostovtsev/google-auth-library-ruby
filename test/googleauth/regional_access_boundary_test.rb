@@ -81,19 +81,19 @@ class RegionalAccessBoundaryTest < Minitest::Test
   def test_rab_enabled_checks
     # 1. Enabled when URL is present
     creds = DummyCredentials.new(rab_endpoint_url: "http://some-url")
-    assert creds.send(:rab_enabled?)
+    assert creds.send(:should_fetch_rab?)
 
     # 2. Disabled via instance variable
     creds_disabled = DummyCredentials.new(rab_endpoint_url: "http://some-url", rab_disabled: true)
-    refute creds_disabled.send(:rab_enabled?)
+    refute creds_disabled.send(:should_fetch_rab?)
 
     # 3. Disabled via options
-    assert creds.send(:rab_enabled?)
-    refute creds.send(:rab_enabled?, skip_rab: true)
+    assert creds.send(:should_fetch_rab?)
+    refute creds.send(:should_fetch_rab?, skip_rab: true)
     
     # 4. Disabled when URL is missing
     creds_no_url = DummyCredentials.new(rab_endpoint_url: nil)
-    refute creds_no_url.send(:rab_enabled?)
+    refute creds_no_url.send(:should_fetch_rab?)
   end
 
   def test_rab_allowed_locations_respects_options
