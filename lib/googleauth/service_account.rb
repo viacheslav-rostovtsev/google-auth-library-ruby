@@ -39,7 +39,7 @@ module Google
       TOKEN_CRED_URI = "https://www.googleapis.com/oauth2/v4/token".freeze
       extend CredentialsLoader
       extend JsonKeyReader
-      include Google::Auth::RegionalAccessBoundary
+      prepend Google::Auth::RegionalAccessBoundary
       attr_reader :project_id
       attr_reader :quota_project_id
       attr_reader :rab_disabled

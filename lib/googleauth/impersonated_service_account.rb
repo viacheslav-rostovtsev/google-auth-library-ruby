@@ -43,7 +43,7 @@ module Google
       include Google::Auth::BaseClient
 
       include Helpers::Connection
-      include Google::Auth::RegionalAccessBoundary
+      prepend Google::Auth::RegionalAccessBoundary
 
       # @return [Object] The original authenticated credentials used to fetch short-lived impersonation access tokens
       attr_reader :base_credentials
