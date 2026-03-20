@@ -102,7 +102,7 @@ class RegionalAccessBoundaryTest < Minitest::Test
       access_token: "dummy_token"
     )
     
-    assert_nil creds.rab_allowed_locations(skip_rab: true)
+    assert_nil creds.rab_allowed_locations({}, skip_rab: true)
   end
 
   def test_fetch_rab_locations_raises_on_500

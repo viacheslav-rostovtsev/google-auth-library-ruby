@@ -84,12 +84,14 @@ module Google
       end
 
       # Whether Regional Access Boundary is explicitly disabled for this client.
+      # @private
       # @return [Boolean]
       def rab_disabled
         false
       end
 
       # The Regional Access Boundary endpoint URL, or nil if unsupported.
+      # @private
       # @return [String, nil]
       def rab_endpoint_url
         nil
