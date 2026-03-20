@@ -15,6 +15,7 @@
 require "googleauth/base_client"
 require "googleauth/errors"
 require "googleauth/helpers/connection"
+require "googleauth/regional_access_boundary"
 
 module Google
   module Auth
@@ -42,6 +43,7 @@ module Google
       include Google::Auth::BaseClient
 
       include Helpers::Connection
+      include Google::Auth::RegionalAccessBoundary
 
       # @return [Object] The original authenticated credentials used to fetch short-lived impersonation access tokens
       attr_reader :base_credentials
@@ -65,6 +67,9 @@ module Google
       # @return [Time, nil] The expiration time of the current access token, used to determine
       #   if the token is still valid
       attr_reader :expires_at
+
+      # @return [Boolean] Whether Regional Access Boundary is disabled for these credentials
+      attr_reader :rab_disabled
 
       # Create a ImpersonatedServiceAccountCredentials
       # When you use service account impersonation, you start with an authenticated principal
@@ -136,7 +141,8 @@ module Google
         new(
           source_credentials: source_credentials,
           impersonation_url:  impersonation_url,
-          scope:              scope
+          scope:              scope,
+          rab_disabled:       options[:rab_disabled] || false
         )
       end
       private_class_method :make_creds_from_json
@@ -170,6 +176,7 @@ module Google
           options.values_at :base_credentials,
                             :impersonation_url,
                             :scope
+        @rab_disabled = options[:rab_disabled] || false
 
         # Fail-fast checks for required parameters
         if @base_credentials.nil? && !options.key?(:source_credentials)
@@ -237,7 +244,8 @@ module Google
           base_credentials: @base_credentials,
           source_credentials: @source_credentials,
           impersonation_url: @impersonation_url,
-          scope: @scope
+          scope: @scope,
+          rab_disabled: @rab_disabled
         }.merge(options)
 
         self.class.new options
@@ -255,6 +263,13 @@ module Google
         else
           :unknown
         end
+      end
+
+      # The Regional Access Boundary endpoint URL.
+      # @private
+      # @return [String, nil]
+      def rab_endpoint_url
+        @impersonation_url&.sub(":generateAccessToken", "/allowedLocations")
       end
 
       private

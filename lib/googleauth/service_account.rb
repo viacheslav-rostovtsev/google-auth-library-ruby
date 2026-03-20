@@ -21,6 +21,7 @@ require "googleauth/signet"
 require "googleauth/credentials_loader"
 require "googleauth/json_key_reader"
 require "googleauth/service_account_jwt_header"
+require "googleauth/regional_access_boundary"
 
 module Google
   # Module Auth provides classes that provide Google-specific authorization
@@ -38,8 +39,10 @@ module Google
       TOKEN_CRED_URI = "https://www.googleapis.com/oauth2/v4/token".freeze
       extend CredentialsLoader
       extend JsonKeyReader
+      include Google::Auth::RegionalAccessBoundary
       attr_reader :project_id
       attr_reader :quota_project_id
+      attr_reader :rab_disabled
 
       # @private
       # @type [::String] The type name for this credential.
@@ -89,7 +92,8 @@ module Google
             signing_key:            OpenSSL::PKey::RSA.new(private_key),
             project_id:             project_id,
             quota_project_id:       quota_project_id,
-            universe_domain:        universe_domain || "googleapis.com")
+            universe_domain:        universe_domain || "googleapis.com",
+            rab_disabled:           options[:rab_disabled])
           .configure_connection(options)
       end
 
@@ -112,7 +116,8 @@ module Google
             enable_self_signed_jwt: @enable_self_signed_jwt,
             project_id: project_id,
             quota_project_id: quota_project_id,
-            logger: logger
+            logger: logger,
+            rab_disabled: @rab_disabled
           }.merge(options)
         )
       end
@@ -133,6 +138,7 @@ module Google
         @project_id = options[:project_id]
         @quota_project_id = options[:quota_project_id]
         @enable_self_signed_jwt = options[:enable_self_signed_jwt] ? true : false
+        @rab_disabled = options[:rab_disabled] || false
         super options
       end
 
@@ -171,6 +177,7 @@ module Google
         @enable_self_signed_jwt = options[:enable_self_signed_jwt] ? true : false
         @project_id = options[:project_id] if options.key? :project_id
         @quota_project_id = options[:quota_project_id] if options.key? :quota_project_id
+        @rab_disabled = options[:rab_disabled] || false if options.key? :rab_disabled
 
         super(options)
 
@@ -184,6 +191,13 @@ module Google
         @issuer
       end
 
+      # The Regional Access Boundary endpoint URL.
+      # @private
+      # @return [String, nil]
+      def rab_endpoint_url
+        "https://iamcredentials.#{universe_domain}/v1/projects/-/serviceAccounts/#{principal}/allowedLocations" if principal
+      end
+
       private
 
       def apply_self_signed_jwt! a_hash
@@ -195,7 +209,8 @@ module Google
           quota_project_id: @quota_project_id,
           universe_domain:  universe_domain,
           scope:            scope,
-          logger:           logger
+          logger:           logger,
+          rab_disabled:     @rab_disabled
         )
         alt.apply! a_hash
       end

@@ -16,6 +16,7 @@ require "google/logging/message"
 require "googleauth/credentials_loader"
 require "googleauth/json_key_reader"
 require "jwt"
+require "googleauth/regional_access_boundary"
 
 module Google
   # Module Auth provides classes that provide Google-specific authorization
@@ -39,9 +40,11 @@ module Google
 
       extend CredentialsLoader
       extend JsonKeyReader
+      prepend Google::Auth::RegionalAccessBoundary
 
       attr_reader :project_id
       attr_reader :quota_project_id
+      attr_reader :rab_disabled
       attr_accessor :universe_domain
       attr_accessor :logger
 
@@ -59,6 +62,7 @@ module Google
       # @param json_key_io [IO] An IO object containing the JSON key
       def initialize options = {}
         json_key_io = options[:json_key_io]
+        @rab_disabled = options[:rab_disabled] || false
         if json_key_io
           @private_key, @issuer, @project_id, @quota_project_id, @universe_domain =
             self.class.read_json_key json_key_io
@@ -96,7 +100,8 @@ module Google
           project_id: project_id,
           quota_project_id: quota_project_id,
           universe_domain: universe_domain,
-          logger: logger
+          logger: logger,
+          rab_disabled: @rab_disabled
         }.merge(options)
 
         self.class.new options
@@ -164,6 +169,13 @@ module Google
       # @return [String] the email address of the service account
       def principal
         @issuer
+      end
+
+      # The Regional Access Boundary endpoint URL.
+      # @private
+      # @return [String, nil]
+      def rab_endpoint_url
+        "https://iamcredentials.#{universe_domain}/v1/projects/-/serviceAccounts/#{principal}/allowedLocations" if principal
       end
 
       private

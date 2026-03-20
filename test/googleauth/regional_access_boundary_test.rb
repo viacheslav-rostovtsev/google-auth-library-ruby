@@ -134,4 +134,65 @@ class RegionalAccessBoundaryTest < Minitest::Test
     end
     assert_includes err.message, "Received empty or invalid value"
   end
+
+  def test_service_account_credentials_rab_properties
+    key_io = StringIO.new(MultiJson.dump({
+      "type" => "service_account",
+      "project_id" => "test-project",
+      "private_key" => OpenSSL::PKey::RSA.new(1024).to_s,
+      "client_email" => "test@test-project.iam.gserviceaccount.com"
+    }))
+    
+    # Enabled by default
+    creds = ::Google::Auth::ServiceAccountCredentials.make_creds(json_key_io: key_io)
+    assert_equal false, creds.rab_disabled
+    assert_equal "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@test-project.iam.gserviceaccount.com/allowedLocations", creds.rab_endpoint_url
+
+    # Disabled explicitly
+    key_io.rewind
+    creds_disabled = ::Google::Auth::ServiceAccountCredentials.make_creds(json_key_io: key_io, rab_disabled: true)
+    assert_equal true, creds_disabled.rab_disabled
+    
+    # duplicate preserves it
+    creds_dup = creds_disabled.duplicate
+    assert_equal true, creds_dup.rab_disabled
+  end
+
+  def test_service_account_jwt_header_credentials_rab_properties
+    key_io = StringIO.new(MultiJson.dump({
+      "type" => "service_account",
+      "project_id" => "test-project",
+      "private_key" => OpenSSL::PKey::RSA.new(1024).to_s,
+      "client_email" => "test@test-project.iam.gserviceaccount.com"
+    }))
+    
+    # Enabled by default
+    creds = ::Google::Auth::ServiceAccountJwtHeaderCredentials.new(json_key_io: key_io)
+    assert_equal false, creds.rab_disabled
+    assert_equal "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@test-project.iam.gserviceaccount.com/allowedLocations", creds.rab_endpoint_url
+
+    # Disabled explicitly
+    key_io.rewind
+    creds_disabled = ::Google::Auth::ServiceAccountJwtHeaderCredentials.new(json_key_io: key_io, rab_disabled: true)
+    assert_equal true, creds_disabled.rab_disabled
+  end
+
+  def test_impersonated_service_account_credentials_rab_properties
+    base_creds = Object.new # Dummy
+    
+    url = "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@test-project.iam.gserviceaccount.com:generateAccessToken"
+    creds = ::Google::Auth::ImpersonatedServiceAccountCredentials.new(
+      base_credentials: base_creds, target_principal: "test@test-project.iam.gserviceaccount.com",
+      impersonation_url: url, scope: "foo"
+    )
+    
+    assert_equal false, creds.rab_disabled
+    assert_equal "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/test@test-project.iam.gserviceaccount.com/allowedLocations", creds.rab_endpoint_url
+    
+    creds_disabled = ::Google::Auth::ImpersonatedServiceAccountCredentials.new(
+      base_credentials: base_creds, target_principal: "test@test-project.iam.gserviceaccount.com",
+      impersonation_url: url, scope: "foo", rab_disabled: true
+    )
+    assert_equal true, creds_disabled.rab_disabled
+  end
 end
